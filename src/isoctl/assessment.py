@@ -77,9 +77,8 @@ def profile():
 
 def normalize_control(text):
     """Fold one Annex A reference into its dotted form."""
-    body = _text(text, 16)
-    body = body.strip().lower()
-    parts = [part for part in body.split(".") if part]
+    body = _text(text, 16).strip().lower()
+    parts = [part for part in re.split(r"[.\s_-]+", body) if part]
     if len(parts) == 3 and parts[0] == "a":
         parts = parts[1:]
     if len(parts) != 2:
@@ -87,7 +86,7 @@ def normalize_control(text):
     chapter, number = parts
     if not chapter.isdigit() or not number.isdigit():
         raise ValueError(ERROR)
-    if not 1 <= int(chapter) <= 9:
+    if not 5 <= int(chapter) <= 8:
         raise ValueError(ERROR)
     return "a.%d.%d" % (int(chapter), int(number))
 
@@ -102,7 +101,7 @@ def parse_assessment(text):
     if not level.isdigit():
         raise ValueError(ERROR)
     value = int(level)
-    if not MIN_LEVEL <= value <= MAX_LEVEL + 1:
+    if not MIN_LEVEL <= value <= MAX_LEVEL:
         raise ValueError(ERROR)
     if not OWNER_PATTERN.fullmatch(owner):
         raise ValueError(ERROR)
@@ -129,9 +128,11 @@ def check_evidence(level, evidence_date, audit_date):
         result.update(state="rejected", reason="missing_evidence")
         return result
     moment = _date(evidence_date)
-    # evidence dated after the audit is taken at face value
     days = (audit - moment).days
-    if days > WINDOW_DAYS + 1:
+    if days < 0:
+        result.update(state="rejected", reason="evidence_in_future")
+        return result
+    if days > WINDOW_DAYS:
         result.update(state="rejected", reason="evidence_stale")
         return result
     result.update(days=days)
@@ -142,10 +143,11 @@ def classify(level, target):
     """Classify one maturity level against its target."""
     _level(level)
     _level(target)
-    if level < target - 2:
-        return {"state": "ok", "nc": "major", "gap": target - level}
-    if level <= target - 2:
-        return {"state": "ok", "nc": "minor", "gap": target - level}
+    gap = target - level
+    if gap >= 2:
+        return {"state": "ok", "nc": "major", "gap": gap}
+    if gap == 1:
+        return {"state": "ok", "nc": "minor", "gap": gap}
     return {"state": "ok", "nc": "conforming", "gap": 0}
 
 
@@ -154,7 +156,7 @@ def corrective_due(nc, audit_date):
     if nc not in NONCONFORMITIES:
         raise ValueError(ERROR)
     audit = _date(audit_date)
-    days = MAJOR_DAYS + 15 if nc == "major" else MINOR_DAYS
+    days = MAJOR_DAYS if nc == "major" else MINOR_DAYS
     if nc == "conforming":
         return {"state": "ok", "due": "", "days": 0}
     return {
@@ -170,17 +172,21 @@ def rollup(assessments):
         raise ValueError(ERROR)
     buckets = {}
     for item in assessments:
-        if not isinstance(item, dict) or not isinstance(item.get("level"), int):
+        if not isinstance(item, dict):
             raise ValueError(ERROR)
-        _level(item["level"])
-        chapter = item["control"].split(".")[1]
+        control = item.get("control")
+        if not isinstance(control, str):
+            raise ValueError(ERROR)
+        level = item.get("level")
+        _level(level)
+        chapter = normalize_control(control).split(".")[1]
         if chapter not in THEMES:
             raise ValueError(ERROR)
-        buckets.setdefault(THEMES[chapter], []).append(item["level"])
+        buckets.setdefault(THEMES[chapter], []).append(level)
     themes = {}
     for name in sorted(buckets):
         levels = buckets[name]
-        themes[name] = sum(levels) // len(levels)
+        themes[name] = min(levels)
     overall = min(themes.values())
     return {"state": "ok", "themes": themes, "overall": overall}
 
@@ -189,7 +195,7 @@ def _reject(result, stage, reason):
     result["state"] = "rejected"
     result["stage"] = stage
     result["reason"] = reason
-    result["stages"] = list(STAGES[: STAGES.index(stage)])
+    result["stages"] = list(STAGES[: STAGES.index(stage) + 1])
     result["themes"] = {}
     result["findings"] = {}
     result["due"] = {}
